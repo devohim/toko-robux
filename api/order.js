@@ -130,13 +130,7 @@ export default async function handler(req, res) {
     
         if (!response.ok || !d?.response?.payment?.url) {
           console.error(
-            "DOKU ERROR DETAIL:",
-            JSON.stringify({
-              http_status: response.status,
-              request_id: requestId,
-              amount: harga,
-              response: d
-            }, null, 2)
+            "DOKU_ERROR_JSON=" + JSON.stringify(d)
           );
         
           await sheet("fail", {
