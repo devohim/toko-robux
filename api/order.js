@@ -127,24 +127,28 @@ export default async function handler(req, res) {
     }
 
     // Log error lengkap agar terlihat di Vercel
-    if (!response.ok || !d?.response?.payment?.url) {
-      console.error("DOKU PAYMENT ERROR:", {
-        status: response.status,
-        requestId,
-        amount: harga,
-        response: d
-      });
-
-      await sheet("fail", {
-        kode,
-        status: "Gagal"
-      }).catch(() => {});
-
-      return res.status(502).json({
-        error: "DOKU gagal membuat pembayaran.",
-        kode
-      });
-    }
+    
+        if (!response.ok || !d?.response?.payment?.url) {
+          console.error(
+            "DOKU ERROR DETAIL:",
+            JSON.stringify({
+              http_status: response.status,
+              request_id: requestId,
+              amount: harga,
+              response: d
+            }, null, 2)
+          );
+        
+          await sheet("fail", {
+            kode,
+            status: "Gagal"
+          }).catch(() => {});
+        
+          return res.status(502).json({
+            error: "DOKU gagal membuat pembayaran.",
+            kode
+          });
+        }
 
     return res.status(200).json({
       kode,
