@@ -2,22 +2,26 @@
 import crypto from "node:crypto";
 import {
   HARGA,
-  dokuBaseUrl,
   dokuClientId,
   dokuSecretKey,
   dokuSignature,
   sheet
 } from "../lib/util.js";
 
+const DOKU_BASE_URL = "https://api.doku.com";
+const DOKU_TARGET = "/checkout/v1/payment";
+
 export default async function handler(req, res) {
   if (req.method !== "POST") {
-    return res.status(405).end();
+    return res.status(405).json({ error: "Method not allowed" });
   }
+
+  let kode = null;
 
   try {
     const { user, paket, wa, email, cat } = req.body || {};
 
-    // Pastikan harga berupa angka integer
+    // Ambil harga paket
     const rawHarga = HARGA[Number(paket)];
     const harga = typeof rawHarga === "number"
       ? rawHarga
@@ -27,12 +31,14 @@ export default async function handler(req, res) {
     const clientId = dokuClientId();
     const secretKey = dokuSecretKey();
 
+    // Validasi konfigurasi
     if (!site || !clientId || !secretKey) {
       return res.status(500).json({
         error: "Konfigurasi DOKU belum lengkap."
       });
     }
 
+    // Validasi data pelanggan
     if (
       !Number.isSafeInteger(harga) ||
       harga <= 0 ||
@@ -45,9 +51,12 @@ export default async function handler(req, res) {
       });
     }
 
-    const kode =
-      "RBX-" + crypto.randomBytes(5).toString("hex").toUpperCase();
+    // Buat nomor pesanan
+    kode = "RBX-" + crypto.randomBytes(5)
+      .toString("hex")
+      .toUpperCase();
 
+    // Simpan pesanan
     const saved = await sheet("create", {
       kode,
       user,
@@ -64,11 +73,12 @@ export default async function handler(req, res) {
       });
     }
 
-    const target = "/checkout/v1/payment";
+    // Data request DOKU
     const requestId = crypto.randomUUID();
-    const timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    const timestamp = new Date().toISOString()
+      .replace(/\.\d{3}Z$/, "Z");
 
-    const body = JSON.stringify({
+    const payload = {
       order: {
         amount: harga,
         invoice_number: kode,
@@ -93,64 +103,91 @@ export default async function handler(req, res) {
         phone: wa,
         email
       }
-    });
+    };
 
+    const body = JSON.stringify(payload);
+
+    // Signature DOKU
     const signature = dokuSignature({
       clientId,
       requestId,
       timestamp,
-      target,
+      target: DOKU_TARGET,
       body,
       secretKey
     });
 
-    const response = await fetch(dokuBaseUrl() + target, {
-      method: "POST",
-      headers: {
-        "Client-Id": clientId,
-        "Request-Id": requestId,
-        "Request-Timestamp": timestamp,
-        "Signature": signature,
-        "Content-Type": "application/json",
-        "Accept": "application/json"
-      },
-      body
-    });
+    // Kirim request ke DOKU Production
+    const response = await fetch(
+      DOKU_BASE_URL + DOKU_TARGET,
+      {
+        method: "POST",
+        headers: {
+          "Client-Id": clientId,
+          "Request-Id": requestId,
+          "Request-Timestamp": timestamp,
+          "Signature": signature,
+          "Content-Type": "application/json",
+          "Accept": "application/json"
+        },
+        body
+      }
+    );
 
     const responseText = await response.text();
 
-    let d;
+    let data;
+
     try {
-      d = JSON.parse(responseText);
+      data = JSON.parse(responseText);
     } catch {
-      d = { raw_response: responseText };
+      data = { raw_response: responseText };
     }
 
-    // Log error lengkap agar terlihat di Vercel
-    
-        if (!response.ok || !d?.response?.payment?.url) {
-          console.error(
-            "DOKU_ERROR_JSON=" + JSON.stringify(d)
-          );
-        
-          await sheet("fail", {
-            kode,
-            status: "Gagal"
-          }).catch(() => {});
-        
-          return res.status(502).json({
-            error: "DOKU gagal membuat pembayaran.",
-            kode
-          });
-        }
+    // Periksa respons DOKU
+    const paymentUrl = data?.response?.payment?.url;
 
+    if (!response.ok || !paymentUrl) {
+      console.error(
+        "DOKU_PRODUCTION_ERROR=" +
+        JSON.stringify({
+          status: response.status,
+          requestId,
+          invoice: kode,
+          amount: harga,
+          response: data
+        })
+      );
+
+      await sheet("fail", {
+        kode,
+        status: "Gagal"
+      }).catch(() => {});
+
+      return res.status(502).json({
+        error: "DOKU gagal membuat pembayaran.",
+        kode
+      });
+    }
+
+    // Berhasil
     return res.status(200).json({
       kode,
-      url: d.response.payment.url
+      url: paymentUrl
     });
 
   } catch (error) {
-    console.error("CREATE PAYMENT ERROR:", error?.stack || error);
+    console.error(
+      "ORDER_SERVER_ERROR:",
+      error?.stack || error
+    );
+
+    if (kode) {
+      await sheet("fail", {
+        kode,
+        status: "Gagal"
+      }).catch(() => {});
+    }
 
     return res.status(500).json({
       error: "Terjadi kesalahan pada server."
