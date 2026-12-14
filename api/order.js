@@ -1,5 +1,6 @@
 
 import crypto from "node:crypto";
+
 import {
   HARGA,
   dokuClientId,
@@ -11,70 +12,146 @@ import {
 const DOKU_BASE_URL = "https://api.doku.com";
 const DOKU_TARGET = "/checkout/v1/payment";
 
+function logError(stage, detail) {
+  console.error("[ORDER ERROR]", {
+    stage,
+    time: new Date().toISOString(),
+    detail
+  });
+}
+
+async function markFailed(kode) {
+  if (!kode) return;
+
+  try {
+    const result = await sheet("fail", {
+      kode,
+      status: "Gagal"
+    });
+
+    if (!result?.ok) {
+      logError("UPDATE_ORDER_FAILED", result);
+    }
+  } catch (error) {
+    logError("UPDATE_ORDER_FAILED", error.message);
+  }
+}
+
 export default async function handler(req, res) {
   if (req.method !== "POST") {
-    return res.status(405).json({ error: "Method not allowed" });
+    return res.status(405).json({
+      ok: false,
+      error: "Method not allowed"
+    });
   }
 
   let kode = null;
+  let stage = "VALIDATION";
 
   try {
-    const { user, paket, wa, email, cat } = req.body || {};
+    const input = typeof req.body === "string"
+      ? JSON.parse(req.body)
+      : req.body || {};
 
-    // Ambil harga paket
-    const rawHarga = HARGA[Number(paket)];
-    const harga = typeof rawHarga === "number"
-      ? rawHarga
-      : Number(String(rawHarga ?? "").replace(/[^\d]/g, ""));
+    const { user, paket, wa, email, cat } = input;
 
-    const site = String(process.env.SITE_URL || "").replace(/\/$/, "");
+    // Validasi harga paket
+    const harga = Number(HARGA[Number(paket)]);
+
+    if (!Number.isSafeInteger(harga) || harga <= 0) {
+      logError("INVALID_PACKAGE", { paket });
+
+      return res.status(400).json({
+        ok: false,
+        error: "Paket Robux tidak valid."
+      });
+    }
+
+    // Validasi konfigurasi
+    stage = "CONFIGURATION";
+
+    const site = String(process.env.SITE_URL || "").replace(/\/+$/, "");
     const clientId = dokuClientId();
     const secretKey = dokuSecretKey();
 
-    // Validasi konfigurasi
     if (!site || !clientId || !secretKey) {
+      logError("CONFIGURATION", {
+        siteConfigured: !!site,
+        clientIdConfigured: !!clientId,
+        secretConfigured: !!secretKey
+      });
+
       return res.status(500).json({
-        error: "Konfigurasi DOKU belum lengkap."
+        ok: false,
+        error: "Konfigurasi pembayaran belum lengkap."
       });
     }
 
-    // Validasi data pelanggan
+    // Validasi pelanggan
+    stage = "CUSTOMER_VALIDATION";
+
     if (
-      !Number.isSafeInteger(harga) ||
-      harga <= 0 ||
-      !/^[A-Za-z0-9_]{3,20}$/.test(user || "") ||
-      !/^\S+@\S+\.\S+$/.test(email || "") ||
-      !/^62[0-9]{8,14}$/.test(wa || "")
+      !/^[A-Za-z0-9_]{3,20}$/.test(String(user || "")) ||
+      !/^\S+@\S+\.\S+$/.test(String(email || "")) ||
+      !/^62[0-9]{8,14}$/.test(String(wa || ""))
     ) {
+      logError("INVALID_CUSTOMER_DATA", {
+        userValid: /^[A-Za-z0-9_]{3,20}$/.test(String(user || "")),
+        emailValid: /^\S+@\S+\.\S+$/.test(String(email || "")),
+        whatsappValid: /^62[0-9]{8,14}$/.test(String(wa || ""))
+      });
+
       return res.status(400).json({
-        error: "Data pesanan tidak valid."
+        ok: false,
+        error: "Data tidak valid. Periksa username, email, dan WhatsApp. Gunakan format WhatsApp 62xxxxxxxx."
       });
     }
 
-    // Buat nomor pesanan
+    // Buat kode pesanan
     kode = "RBX-" + crypto.randomBytes(5)
       .toString("hex")
       .toUpperCase();
 
-    // Simpan pesanan
-    const saved = await sheet("create", {
-      kode,
-      user,
-      robux: Number(paket),
-      harga,
-      wa,
-      email,
-      cat: String(cat || "").slice(0, 200)
-    });
+    // Simpan ke Google Sheets
+    stage = "GOOGLE_SHEETS_CREATE";
 
-    if (!saved?.ok) {
+    let saved;
+
+    try {
+      saved = await sheet("create", {
+        kode,
+        user,
+        robux: Number(paket),
+        harga,
+        wa,
+        email,
+        cat: String(cat || "").slice(0, 200)
+      });
+    } catch (error) {
+      logError("GOOGLE_SHEETS_EXCEPTION", error.message);
+
       return res.status(502).json({
-        error: "Gagal menyimpan pesanan."
+        ok: false,
+        error: "Tidak dapat menghubungi database pesanan.",
+        kode
       });
     }
 
-    // Data request DOKU
+    if (!saved?.ok) {
+      logError("GOOGLE_SHEETS_REJECTED", saved);
+
+      return res.status(502).json({
+        ok: false,
+        error: "Database menolak penyimpanan pesanan.",
+        kode
+      });
+    }
+
+    // Persiapkan transaksi DOKU
+    stage = "DOKU_REQUEST";
+
     const requestId = crypto.randomUUID();
+
     const timestamp = new Date().toISOString()
       .replace(/\.\d{3}Z$/, "Z");
 
@@ -107,7 +184,6 @@ export default async function handler(req, res) {
 
     const body = JSON.stringify(payload);
 
-    // Signature DOKU
     const signature = dokuSignature({
       clientId,
       requestId,
@@ -117,22 +193,35 @@ export default async function handler(req, res) {
       secretKey
     });
 
-    // Kirim request ke DOKU Production
-    const response = await fetch(
-      DOKU_BASE_URL + DOKU_TARGET,
-      {
-        method: "POST",
-        headers: {
-          "Client-Id": clientId,
-          "Request-Id": requestId,
-          "Request-Timestamp": timestamp,
-          "Signature": signature,
-          "Content-Type": "application/json",
-          "Accept": "application/json"
-        },
-        body
-      }
-    );
+    // Kirim ke DOKU Production
+    let response;
+
+    try {
+      response = await fetch(
+        DOKU_BASE_URL + DOKU_TARGET,
+        {
+          method: "POST",
+          headers: {
+            "Client-Id": clientId,
+            "Request-Id": requestId,
+            "Request-Timestamp": timestamp,
+            "Signature": signature,
+            "Content-Type": "application/json",
+            "Accept": "application/json"
+          },
+          body
+        }
+      );
+    } catch (error) {
+      logError("DOKU_CONNECTION", error.message);
+      await markFailed(kode);
+
+      return res.status(502).json({
+        ok: false,
+        error: "Tidak dapat terhubung ke server pembayaran DOKU.",
+        kode
+      });
+    }
 
     const responseText = await response.text();
 
@@ -141,56 +230,59 @@ export default async function handler(req, res) {
     try {
       data = JSON.parse(responseText);
     } catch {
-      data = { raw_response: responseText };
+      data = {};
     }
 
-    // Periksa respons DOKU
     const paymentUrl = data?.response?.payment?.url;
 
     if (!response.ok || !paymentUrl) {
-      console.error(
-        "DOKU_PRODUCTION_ERROR=" +
-        JSON.stringify({
-          status: response.status,
-          requestId,
-          invoice: kode,
-          amount: harga,
-          response: data
-        })
-      );
+      const dokuMessage =
+        data?.error?.message ||
+        data?.message ||
+        data?.response?.message ||
+        "DOKU tidak memberikan URL pembayaran.";
 
-      await sheet("fail", {
+      logError("DOKU_RESPONSE", {
+        httpStatus: response.status,
+        requestId,
         kode,
-        status: "Gagal"
-      }).catch(() => {});
+        amount: harga,
+        response: responseText.slice(0, 1500)
+      });
+
+      await markFailed(kode);
 
       return res.status(502).json({
+        ok: false,
         error: "DOKU gagal membuat pembayaran.",
+        detail: dokuMessage,
+        dokuStatus: response.status,
         kode
       });
     }
 
     // Berhasil
+    console.log("[ORDER SUCCESS]", {
+      kode,
+      amount: harga,
+      requestId
+    });
+
     return res.status(200).json({
+      ok: true,
       kode,
       url: paymentUrl
     });
 
   } catch (error) {
-    console.error(
-      "ORDER_SERVER_ERROR:",
-      error?.stack || error
-    );
+    logError(stage, error?.stack || error);
 
-    if (kode) {
-      await sheet("fail", {
-        kode,
-        status: "Gagal"
-      }).catch(() => {});
-    }
+    await markFailed(kode);
 
     return res.status(500).json({
-      error: "Terjadi kesalahan pada server."
+      ok: false,
+      error: "Terjadi kesalahan pada server.",
+      kode
     });
   }
 }
