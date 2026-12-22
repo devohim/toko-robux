@@ -1,0 +1,14 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "pnpm install --frozen-lockfile",
+  "buildCommand": "pnpm run build && mkdir -p vercel-static && cp apps/admin/static/robots.txt vercel-static/",
+  "outputDirectory": "vercel-static",
+  "functions": {
+    "api/index.mjs": {
+      "includeFiles": "apps/{gateway/public,admin/build}/**",
+      "maxDuration": 60
+    }
+  },
+  "rewrites": [{ "source": "/(.*)", "destination": "/api/index" }]
+}

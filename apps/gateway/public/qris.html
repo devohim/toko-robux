@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#eef0f3">
+    <title>Pembayaran QRIS</title>
+    <meta name="description" content="Pindai kode QRIS untuk menyelesaikan pembayaran.">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/qris.css">
+</head>
+<body>
+    <canvas id="confetti-canvas" aria-hidden="true"></canvas>
+
+    <main id="payment-card" class="payment-page" style="display:none;">
+        <section class="merchant-card" aria-labelledby="page-title">
+            <div class="qris-mark" aria-label="QRIS">
+                <span class="qris-corner qris-corner-top"></span>
+                <strong>QRIS</strong>
+                <span class="qris-corner qris-corner-bottom"></span>
+            </div>
+            <p class="eyebrow">Pembayaran aman</p>
+            <h1 id="page-title">Pembayaran QRIS</h1>
+            <p class="merchant-subtitle">Pindai dengan GoPay, OVO, DANA, atau aplikasi perbankan Anda</p>
+            <div class="amount-block">
+                <span>Total pembayaran</span>
+                <strong id="amount-display">-</strong>
+            </div>
+        </section>
+
+        <section class="qr-card" aria-label="Kode pembayaran QRIS">
+            <div class="qr-stage">
+                <div class="qr-frame">
+                    <span class="red-accent red-accent-left" aria-hidden="true"></span>
+                    <span class="red-accent red-accent-right" aria-hidden="true"></span>
+                    <img id="qr-image" src="" alt="Kode QRIS untuk pembayaran" crossorigin="anonymous">
+                    <div id="qr-overlay" class="qr-overlay" aria-live="polite">
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <circle cx="12" cy="12" r="9"></circle>
+                            <path d="m9 9 6 6m0-6-6 6"></path>
+                        </svg>
+                        <span>Kode kedaluwarsa</span>
+                    </div>
+                </div>
+            </div>
+
+            <p id="scan-hint" class="scan-hint">
+                <span class="pulse-dot" aria-hidden="true"></span>
+                Arahkan kamera ke kode QR
+            </p>
+
+            <div id="manual-notice" class="manual-notice" style="display:none;" role="note">
+                <span class="notice-icon" aria-hidden="true">ℹ️</span>
+                <div>
+                    <strong>Konfirmasi Manual</strong>
+                    <p>Setelah melakukan pembayaran, silakan simpan bukti dan konfirmasikan ke merchant.</p>
+                </div>
+            </div>
+
+            <button id="btn-download" class="button button-secondary" type="button" onclick="downloadQR()">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 3v12m0 0 4-4m-4 4-4-4M5 19h14"></path>
+                </svg>
+                <span id="download-label">Unduh kode QR</span>
+            </button>
+
+            <div class="payment-status">
+                <div id="timer-row" class="timer-row">
+                    <span class="timer-label">
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <circle cx="12" cy="12" r="9"></circle>
+                            <path d="M12 7v5l3 2"></path>
+                        </svg>
+                        Sisa waktu
+                    </span>
+                    <span id="timer-text" class="timer-value">05:00</span>
+                </div>
+                <div class="progress-track" aria-hidden="true">
+                    <div id="progress-fill" class="progress-fill"></div>
+                </div>
+
+                <div id="status-badge" class="status-badge status-pending" role="status" aria-live="polite">
+                    <span id="status-icon" class="status-icon" aria-hidden="true"></span>
+                    <span id="status-text">Menunggu pembayaran</span>
+                </div>
+
+                <button id="btn-check" class="button button-primary" type="button" onclick="checkStatusManual()">
+                    <span id="btn-spinner" class="spinner" aria-hidden="true"></span>
+                    <svg class="refresh-icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4m-4 5a8 8 0 0 0 14.9 3M20 20v-4h-4"></path>
+                    </svg>
+                    <span id="btn-label">Periksa status pembayaran</span>
+                </button>
+
+                <a id="btn-merchant" class="button button-secondary merchant-return" href="#" hidden>
+                    Kembali ke merchant
+                </a>
+
+                <div class="auto-poll-toggle">
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="chk-auto" onchange="handleAutoPollChange(this)">
+                        <span class="toggle-slider" aria-hidden="true"></span>
+                        <span>Periksa otomatis setiap 5 detik</span>
+                    </label>
+                </div>
+            </div>
+
+            <div id="success-panel" class="success-panel">
+                <div class="success-title">
+                    <span class="success-check" aria-hidden="true">
+                        <svg viewBox="0 0 24 24"><path d="m7 12 3 3 7-7"></path></svg>
+                    </span>
+                    Pembayaran berhasil
+                </div>
+                <dl>
+                    <div><dt>ID Pesanan</dt><dd id="tx-order">-</dd></div>
+                    <div><dt>Sumber Pembayaran</dt><dd id="tx-issuer">-</dd></div>
+                    <div><dt>Waktu</dt><dd id="tx-time">-</dd></div>
+                    <div><dt>Jumlah</dt><dd id="tx-amount">-</dd></div>
+                </dl>
+            </div>
+
+            <footer>
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <rect x="4" y="10" width="16" height="11" rx="2"></rect>
+                    <path d="M8 10V7a4 4 0 0 1 8 0v3"></path>
+                </svg>
+                Transaksi terenkripsi dan aman
+            </footer>
+        </section>
+    </main>
+
+    <section id="error-page" class="error-page" style="display:none;">
+        <div class="error-icon" aria-hidden="true">!</div>
+        <h1>QRIS tidak ditemukan</h1>
+        <p>Kode pembayaran ini tidak tersedia atau telah kedaluwarsa.</p>
+    </section>
+
+    <script src="/qris.js"></script>
+</body>
+</html>

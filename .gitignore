@@ -1,0 +1,47 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+data/
+*.db
+*.db-journal
+
+# Production Build & Coverage
+dist/
+build/
+.svelte-kit/
+coverage/
+legacy/
+
+# Environment & Sensitive GoPay Sessions
+.env
+.env.*.local
+.gopay_cache.json
+.GOPAY_SESI_JANGAN_DIHAPUS.json
+gopay_session
+gopay.key
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Obfuscation & Temporary files
+*.raw.js
+obfuscate.js
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+
+# Vercel
+.vercel/
+vercel-static/
